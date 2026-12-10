@@ -1,0 +1,68 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>稀疏映射台 · 卷册登记</title>
+  <link rel="stylesheet" href="/static/css/sparsemap.css" />
+</head>
+<body class="sm-shell">
+<nav class="sm-rail"><div class="brand">稀疏映射台</div>
+<a href="/volumes.html">卷册登记</a>
+<a href="/extents.html">区段分配</a>
+<a href="/punches.html">打洞回收</a>
+<a href="/journals.html">区段日志提交</a>
+<a href="/scrubs.html">校验扫描</a>
+<a href="/snaps.html">快照钉</a>
+<a href="/promotes.html">升正放行</a>
+<button type="button" id="btn-logout">退出</button></nav>
+  <div class="sm-main">
+    <header class="sm-head">
+      <h1>卷册登记</h1>
+      <p class="muted">卷册登记 → 区段分配 → 打洞回收 → 区段日志提交 → 校验扫描 → 快照钉 → 升正放行</p>
+      <p>这一页登记「卷册登记」。表里能看到当前状态，映射员可以写入；只读账号按钮是灰的。</p>
+      <p id="session-banner" class="muted">加载会话…</p>
+    </header>
+    <div id="flash-bar" class="flash hidden"></div>
+    <section class="card">
+      <div class="card-head"><h2>在册数据</h2><button type="button" id="btn-refresh">刷新</button></div>
+      <div id="data-table"></div>
+    </section>
+    <section class="card">
+      <h2>写入本工序</h2>
+      <form id="action-form" class="grid-form" data-write-only>
+<label>卷册编号<input name='vol_code' type='text' required /></label>
+<label>卷册名称<input name='label' type='text' required /></label>
+<label>扇区字节<select name='sector_bytes'><option>512</option></select></label>
+<label>卷容量<input name='capacity_lba' type='number' required /></label>
+<label>当前状态<select name='status'><option>草稿</option><option>已登记</option><option>阻断</option></select></label>
+<label>备注<input name='note' type='text'  /></label>
+        <button type="submit" data-write-only>提交写入</button>
+      </form>
+    </section>
+    <section class="card">
+      <h2>工序汇总</h2>
+      <pre id="summary-box" class="mono"></pre>
+    </section>
+    <section class="card">
+      <h2>跨页联读</h2>
+      <div class="row">
+        <label>卷册编号<input id="cross-ref" placeholder="VOL-A" /></label>
+        <button type="button" id="btn-cross">联读</button>
+      </div>
+      <pre id="cross-out" class="mono"></pre>
+      <div id="readiness-box" class="muted"></div>
+    </section>
+<section class="card"><h2>容量试算</h2>
+      <div class="row"><label>卷容量<input id="cap-try" type="number" value="65536" /></label>
+      <button type="button" id="btn-probe">检查对齐</button></div>
+      <pre id="probe-out" class="mono"></pre></section>
+    <section class="card">
+      <h2>阻断队列</h2>
+      <div id="triage-hint" class="muted">加载中…</div>
+    </section>
+  </div>
+  <script src="/static/js/common.js"></script>
+  <script src="/static/js/pages/volumes.js"></script>
+</body>
+</html>

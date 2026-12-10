@@ -1,0 +1,23 @@
+name: cc-sparsemap-lab-sparsemap-02
+services:
+  sparsemap:
+    build: ./backend
+    container_name: cc-sparsemap-lab-sparsemap-02
+    ports: ["15101:15100"]
+    volumes:
+      - sparsemap_sqlite:/data
+      - ./frontend:/app/frontend:ro
+      - ./backend/fixtures:/app/backend/fixtures:ro
+    environment:
+      SPARSEMAP_DATA: /data
+      SPARSEMAP_PORT: "15100"
+      PYTHONPATH: /app/backend
+      LAB_FRONTEND: /app/frontend
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:15100/login', timeout=5)"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+volumes:
+  sparsemap_sqlite:

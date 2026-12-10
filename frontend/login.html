@@ -1,0 +1,37 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>稀疏映射台 · 登录</title>
+  <link rel="stylesheet" href="/static/css/sparsemap.css" />
+</head>
+<body class="login-wrap">
+  <main class="login-card">
+    <h1>稀疏映射台登录</h1>
+    <p class="muted">用户名 admin，密码 admin123。映射员可以写卷册和区段；观察账号只读。</p>
+    <p class="muted">卷册登记 → 区段分配 → 打洞回收 → 区段日志提交 → 校验扫描 → 快照钉 → 升正放行</p>
+    <form id="login-form">
+      <label>用户名<input name="username" value="admin" autocomplete="username" required /></label>
+      <label>密码<input name="password" type="password" value="admin123" autocomplete="current-password" required /></label>
+      <button type="submit">登录</button>
+    </form>
+    <p id="login-error" class="flash hidden"></p>
+  </main>
+  <script src="/static/js/common.js"></script>
+  <script>
+    document.getElementById("login-form").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const fd = new FormData(e.target);
+      try {
+        await SM.api("POST", "/api/login", { username: fd.get("username"), password: fd.get("password") });
+        location.href = "/volumes.html";
+      } catch (ex) {
+        const err = document.getElementById("login-error");
+        err.textContent = String(ex.message || ex);
+        err.classList.remove("hidden");
+      }
+    });
+  </script>
+</body>
+</html>
