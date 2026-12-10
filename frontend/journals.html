@@ -29,6 +29,14 @@
       <div id="data-table"></div>
     </section>
     <section class="card">
+      <h2>未划拨锁面板</h2>
+      <div id="lock-board" class="muted">加载中…</div>
+    </section>
+    <section class="card">
+      <h2>日志提交进度卡片（未划拨宿主不预亮）</h2>
+      <div id="journal-progress" class="muted">加载中…</div>
+    </section>
+    <section class="card">
       <h2>写入本工序</h2>
       <form id="action-form" class="grid-form" data-write-only>
 <label>日志编号<input name='jrn_code' type='text' required /></label>
@@ -59,6 +67,14 @@
 punch 1024 512</textarea></label>
       <button type="button" id="btn-probe">重放日志</button>
       <pre id="probe-out" class="mono"></pre></section>
+<section class="card"><h2>大批量映射对账（内存值班红线）</h2>
+      <p class="muted">流式对账，不物化全量明细；峰值不得越过红线 <span id="redline-bytes">加载中…</span>。</p>
+      <div class="row">
+        <label>卷容量<input id="rec-cap" type="number" value="65536" /></label>
+        <button type="button" id="btn-reconcile">运行对账</button>
+      </div>
+      <label>日志行（同试算格式，留空则用上方日志行）<textarea id="rec-ops" rows="4"></textarea></label>
+      <pre id="rec-out" class="mono"></pre></section>
     <section class="card">
       <h2>阻断队列</h2>
       <div id="triage-hint" class="muted">加载中…</div>

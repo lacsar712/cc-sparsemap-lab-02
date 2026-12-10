@@ -7,9 +7,15 @@
     const sum = await SM.get(api + "/summary");
     const bundle = await SM.get(api + "/bundle");
     const page = await SM.get(api + "/page");
+    SM.renderLockBoard(document.getElementById("lock-board"), page.lock_board);
+    SM.renderJournalProgress(document.getElementById("journal-progress"), page.journal_progress);
     document.getElementById("summary-box").textContent = JSON.stringify({
       summary: sum,
-      page: page,
+      page: {
+        service: page.service,
+        title: page.title,
+        locked_journal_cards: (page.journal_progress || []).filter((c) => c.allocation_locked).length
+      },
       bundle_head: (bundle.lines || []).slice(0, 2)
     }, null, 2);
   }
@@ -45,6 +51,29 @@
           ops: document.getElementById("apply-ops").value
         });
         document.getElementById("probe-out").textContent = JSON.stringify(out, null, 2);
+      } catch (ex) { SM.flash(ex, true); }
+    };
+
+    const br = document.getElementById("btn-reconcile");
+    if (br) br.onclick = async () => {
+      try {
+        const opsText = document.getElementById("rec-ops").value.trim()
+          || document.getElementById("apply-ops").value;
+        const out = await SM.post("/api/map/reconcile", {
+          capacity: document.getElementById("rec-cap").value,
+          ops: opsText
+        });
+        const redline = document.getElementById("redline-bytes");
+        if (redline && out.mem_red_line_bytes) {
+          redline.textContent = (out.mem_red_line_bytes / 1048576) + " MiB";
+        }
+        const shown = Object.assign({}, out);
+        // 占用段可能很长，页面只截前 50 段，避免前端渲染膨胀
+        if (Array.isArray(shown.used) && shown.used.length > 50) {
+          shown.used_tail_hidden = shown.used.length - 50;
+          shown.used = shown.used.slice(0, 50);
+        }
+        document.getElementById("rec-out").textContent = JSON.stringify(shown, null, 2);
       } catch (ex) { SM.flash(ex, true); }
     };
   }

@@ -170,6 +170,17 @@ def handle(method: str, path: str, body: dict | None, cookies: dict, headers: di
                 res = parsed if not parsed.get("ok") else map_core.apply_ops(payload.get("capacity"), parsed.get("ops"))
             else:
                 res = map_core.apply_ops(payload.get("capacity"), ops or [])
+        elif action == "reconcile":
+            from services.reconcile import reconcile_ops
+            ops = payload.get("ops")
+            if isinstance(ops, str):
+                parsed = map_core.lines_to_ops(ops)
+                if not parsed.get("ok"):
+                    res = parsed
+                else:
+                    res = reconcile_ops(payload.get("capacity"), parsed.get("ops"))
+            else:
+                res = reconcile_ops(payload.get("capacity"), ops or [])
         else:
             return json_bytes({"error": "未知映射动作"}, 404) + (None, None, None)
         return json_bytes(res) + (None, None, None)

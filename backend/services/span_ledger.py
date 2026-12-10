@@ -61,7 +61,7 @@ def complement_spans(capacity: int, used: list[dict]) -> list[dict]:
 
 
 def live_used(capacity: Any, allocs: list[dict] | None, holes: list[dict] | None) -> dict[str, Any]:
-    """分配减打洞之后的占用段。对不齐或不在区段内的洞记入跳过，不改占用。"""
+    """分配减打洞之后的占用段。对不齐、不在区段内或宿主未划拨的洞记入跳过，不改占用。"""
     cap, err = as_int(capacity, "卷容量")
     if err or cap is None or cap <= 0:
         return _fail(err or "卷容量须大于零")
@@ -71,9 +71,20 @@ def live_used(capacity: Any, allocs: list[dict] | None, holes: list[dict] | None
         length, e2 = as_int(item.get("length"), "区段长度")
         if e1 or e2 or start is None or length is None or start < 0 or length <= 0:
             return _fail(e1 or e2 or "区段数值无效")
-        norm.append({"start": start, "length": length, "tag": str(item.get("tag") or "")})
+        norm.append({
+            "start": start,
+            "length": length,
+            "tag": str(item.get("tag") or ""),
+            "allocated": _alloc_state(item),
+        })
     overlaps = find_overlaps(norm)
-    used = [{"start": item["start"], "length": item["length"]} for item in norm]
+    # 占用只按已划拨区段计；未划拨区段不进主册占用账。
+    used = [
+        {"start": item["start"], "length": item["length"]}
+        for item in norm
+        if item["allocated"]
+    ]
+    allocated_tags = {item["tag"] for item in norm if item["allocated"]}
     skipped: list[dict[str, Any]] = []
     for hole in holes or []:
         hs, e1 = as_int(hole.get("start"), "打洞起点")
@@ -83,6 +94,10 @@ def live_used(capacity: Any, allocs: list[dict] | None, holes: list[dict] | None
             continue
         if hl <= 0 or not aligned(hs, PUNCH_GRAIN) or not aligned(hl, PUNCH_GRAIN):
             skipped.append({"start": hs, "length": hl, "reason": "打洞未按粒度对齐"})
+            continue
+        host_tag = str(hole.get("tag") or "")
+        if host_tag and host_tag not in allocated_tags:
+            skipped.append({"start": hs, "length": hl, "reason": "宿主区段未划拨，影子打洞跳过"})
             continue
         used, consumed = subtract_contained(used, hs, hl)
         if not consumed:
@@ -99,3 +114,10 @@ def live_used(capacity: Any, allocs: list[dict] | None, holes: list[dict] | None
         free_sectors=max(0, cap - covered),
         capacity=cap,
     )
+
+
+def _alloc_state(item: dict[str, Any]) -> bool:
+    """调用方传入的区段是否已划拨。纯几何调用（无 status 键）默认按已划拨处理。"""
+    if "status" not in item or item.get("status") is None:
+        return True
+    return str(item.get("status") or "").strip() == "已分配"

@@ -621,6 +621,13 @@ def promote_gate(flags: dict[str, Any] | None) -> dict[str, Any]:
     return {"ready": ready, "checks": checks, "summary_zh": "可以升正" if ready else "升正被挡住"}
 
 
+def _host_allocated(host: dict[str, Any]) -> bool:
+    """宿主区段是否已划拨。旧调用方可能只传几何行（无 status 键），默认按已划拨处理。"""
+    if "status" not in host or host.get("status") is None:
+        return True
+    return str(host.get("status") or "").strip() == "已分配"
+
+
 def flags_from_rows(vol, extents, punches, journals, scrubs, snaps) -> dict[str, Any]:
     """用各页已经落库的行判断这一卷能不能升正。"""
     found = vol is not None
@@ -651,6 +658,10 @@ def flags_from_rows(vol, extents, punches, journals, scrubs, snaps) -> dict[str,
         host = ext_by.get(str(item.get("ext_code") or ""))
         if not host:
             punch_bad.append("打洞找不到区段")
+            continue
+        # 未划拨宿主上的打洞是影子打洞，账实不一致，不得计入可回收。
+        if not _host_allocated(host):
+            punch_bad.append("宿主区段 " + str(host.get("ext_code") or "") + " 未划拨，影子打洞不得晋升")
             continue
         res = validate_punch(item.get("hole_lba"), item.get("hole_len"), host.get("start_lba"), host.get("length_sec"))
         if not res.get("ok"):

@@ -6,10 +6,15 @@ import sqlite3
 from typing import Any
 
 from db import audit, connect, now_iso
+from services import alloc_locks
 from services.policy import validate_status
 
 def domain_guard(data: dict[str, Any]) -> dict[str, Any]:
-    """日志行要能解析成 alloc、punch 或 pin，且与操作种类、卷容量一致。"""
+    """日志行要能解析成 alloc、punch 或 pin，且与操作种类、卷容量一致。
+
+    punch 行还要通过未划拨锁：宿主区段必须已划拨，空段打洞在写口整笔拒收，
+    避免后续日志把空洞账灌水。
+    """
     from services.map_core import parse_journal_line, validate_lba_range
     parsed = parse_journal_line(str(data.get("payload_line") or ""))
     if not parsed.get("ok"):
@@ -31,6 +36,10 @@ def domain_guard(data: dict[str, Any]) -> dict[str, Any]:
     res = validate_lba_range(parsed["start"], parsed["length"], vol["capacity_lba"])
     if not res.get("ok"):
         raise ValueError(str(res.get("reason") or "日志区间无效"))
+    if kind == "punch":
+        state = alloc_locks.journal_host_state(vol_code, parsed)
+        if state.get("locked"):
+            raise ValueError(str(state.get("reason") or alloc_locks.REJECT_PREFIX))
     return data
 
 
@@ -84,6 +93,17 @@ def update_status(item_id: int, status: str, actor: str) -> dict[str, Any]:
     old = get_item(item_id)
     if not old:
         raise ValueError("记录不存在")
+    # 收口后空段意图禁止再点推进：未划拨宿主的 punch 日志不得标已提交。
+    if status == "已提交" and str(old.get("op_kind") or "") == "punch":
+        from services.map_core import parse_journal_line
+        parsed = parse_journal_line(str(old.get("payload_line") or ""))
+        state = alloc_locks.journal_host_state(str(old.get("vol_code") or ""), parsed)
+        if state.get("locked"):
+            raise ValueError(
+                alloc_locks.REJECT_PREFIX
+                + ":"
+                + str(state.get("reason") or "宿主区段未划拨，禁止推进提交")
+            )
     with connect() as conn:
         conn.execute(
             "UPDATE extent_journal SET status=?, updated_at=? WHERE id=?",
@@ -94,6 +114,40 @@ def update_status(item_id: int, status: str, actor: str) -> dict[str, Any]:
     if not item:
         raise ValueError("记录不存在")
     return item
+
+
+def journal_progress(limit: int = 500) -> list[dict[str, Any]]:
+    """日志提交进度卡片：未划拨宿主的 punch 行不得预亮可提交灯。"""
+    from services.map_core import parse_journal_line
+    cards: list[dict[str, Any]] = []
+    for row in list_items(limit):
+        parsed = parse_journal_line(str(row.get("payload_line") or ""))
+        state = {"locked": False, "submittable": True, "reason": "", "host_ext": ""}
+        if parsed.get("ok") and str(row.get("op_kind") or "") == "punch":
+            state = alloc_locks.journal_host_state(str(row.get("vol_code") or ""), parsed)
+        elif not parsed.get("ok"):
+            state = {"locked": True, "submittable": False, "reason": str(parsed.get("reason") or "日志行无效"), "host_ext": ""}
+        status = str(row.get("status") or "")
+        committed = status == "已提交"
+        locked = bool(state.get("locked"))
+        submittable = bool(state.get("submittable"))
+        # 假绿防护：已提交但宿主未划拨的历史脏行不得亮绿灯。
+        ready = committed and not locked and submittable
+        cards.append(
+            {
+                "jrn_code": str(row.get("jrn_code") or ""),
+                "vol_code": str(row.get("vol_code") or ""),
+                "op_kind": str(row.get("op_kind") or ""),
+                "status": status,
+                "host_ext": str(state.get("host_ext") or ""),
+                "allocation_locked": locked,
+                "submittable": submittable,
+                "ready": ready,
+                "false_green": committed and locked,
+                "reason": str(state.get("reason") or ""),
+            }
+        )
+    return cards
 
 
 def summarize() -> dict[str, Any]:
@@ -112,8 +166,10 @@ def page_bundle() -> dict[str, Any]:
         "table": "extent_journal",
         "summary": summarize(),
         "check_one": check_one(),
-        "note": "区段日志提交负责本页写口，跨页是否可升正由映射门汇总。",
+        "note": "区段日志提交负责本页写口。未划拨宿主的打洞日志在本页不亮可提交灯，写口同步拒收。",
         "key_field": "jrn_code",
+        "lock_board": alloc_locks.lock_board(),
+        "journal_progress": journal_progress(),
     }
 
 def jrn_check_01() -> str:
@@ -309,4 +365,3 @@ def check_bundle() -> list[str]:
 
 def check_one() -> str:
     return jrn_check_01()
-

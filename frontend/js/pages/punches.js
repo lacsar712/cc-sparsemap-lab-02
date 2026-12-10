@@ -3,13 +3,37 @@
   const title = "打洞回收";
   async function refresh() {
     const rows = await SM.get(api);
-    SM.renderTable(document.getElementById("data-table"), rows.items || [], ["id", "status", "punch_code"]);
+    const items = (rows.items || []).map((row) => ({
+      id: row.id,
+      punch_code: row.punch_code,
+      ext_code: row.ext_code,
+      hole_lba: row.hole_lba,
+      hole_len: row.hole_len,
+      status: row.status,
+      alloc_badge_html: row.allocation_locked
+        ? SM.lockChipHtml(true, row.ext_code)
+        : SM.lockChipHtml(false, row.ext_code),
+      reclaim_html: row.reclaimable
+        ? "<span class='chip ok'>可回收</span>"
+        : "<span class='chip warn lock-chip'>拒：" + SM._esc(row.lock_reason || "未划拨") + "</span>",
+      note: row.note
+    }));
+    SM.renderTable(document.getElementById("data-table"), items,
+      ["id", "punch_code", "ext_code", "hole_lba", "hole_len", "status", "alloc_badge_html", "reclaim_html", "note"]);
     const sum = await SM.get(api + "/summary");
     const bundle = await SM.get(api + "/bundle");
     const page = await SM.get(api + "/page");
+    SM.renderLockBoard(document.getElementById("lock-board"), page.lock_board);
+    SM.renderReclaimQueue(document.getElementById("reclaim-queue"), page.reclaim_queue);
     document.getElementById("summary-box").textContent = JSON.stringify({
       summary: sum,
-      page: page,
+      page: {
+        service: page.service,
+        title: page.title,
+        allocation_locked_count: (page.summary || {}).allocation_locked_count,
+        reclaimable: ((page.reclaim_queue || {}).reclaimable || []).length,
+        blocked: ((page.reclaim_queue || {}).blocked || []).length
+      },
       bundle_head: (bundle.lines || []).slice(0, 2)
     }, null, 2);
   }

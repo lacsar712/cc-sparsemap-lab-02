@@ -6,6 +6,7 @@ import sqlite3
 from typing import Any
 
 from db import audit, connect, now_iso
+from services import alloc_locks
 from services.policy import validate_status
 
 def domain_guard(data: dict[str, Any]) -> dict[str, Any]:
@@ -37,12 +38,32 @@ def domain_guard(data: dict[str, Any]) -> dict[str, Any]:
 def list_items(limit: int = 200) -> list[dict[str, Any]]:
     with connect() as conn:
         rows = conn.execute("SELECT * FROM extent_alloc ORDER BY id DESC LIMIT ?", (limit,)).fetchall()
-    return [dict(r) for r in rows]
+    items = [dict(r) for r in rows]
+    for item in items:
+        allocated = alloc_locks.is_allocated_status(item.get("status"))
+        item["allocation_locked"] = not allocated
+        item["allocated"] = allocated
+        item["lock_reason"] = "" if allocated else alloc_locks.reject_reason(str(item.get("ext_code") or ""))
+    return items
 
 
 def get_item(item_id: int) -> dict[str, Any] | None:
     with connect() as conn:
         row = conn.execute("SELECT * FROM extent_alloc WHERE id=?", (item_id,)).fetchone()
+    if row is None:
+        return None
+    item = dict(row)
+    allocated = alloc_locks.is_allocated_status(item.get("status"))
+    item["allocation_locked"] = not allocated
+    item["allocated"] = allocated
+    item["lock_reason"] = "" if allocated else (alloc_locks.REJECT_PREFIX + ":区段 " + str(item.get("ext_code") or "") + " 当前为「" + str(item.get("status") or "空") + "」")
+    return item
+
+
+def get_item_by_code(ext_code: str) -> dict[str, Any] | None:
+    """按编号取原始区段行（不加锁态字段，供锁模块内部使用，避免循环）。"""
+    with connect() as conn:
+        row = conn.execute("SELECT * FROM extent_alloc WHERE ext_code=?", (ext_code,)).fetchone()
     return dict(row) if row else None
 
 
@@ -84,6 +105,18 @@ def update_status(item_id: int, status: str, actor: str) -> dict[str, Any]:
     old = get_item(item_id)
     if not old:
         raise ValueError("记录不存在")
+    # 区段现行态不得与已落库的正式打洞拧花：已被正式打洞挂靠的区段不能退回未划拨。
+    if not alloc_locks.is_allocated_status(status) and alloc_locks.is_allocated_status(old.get("status")):
+        with connect() as conn:
+            bound = conn.execute(
+                "SELECT COUNT(*) AS c FROM punch_hole WHERE ext_code=? AND status='已打洞'",
+                (str(old.get("ext_code") or ""),),
+            ).fetchone()["c"]
+        if bound:
+            raise ValueError(
+                "区段 " + str(old.get("ext_code") or "") + " 已挂靠 " + str(bound)
+                + " 条正式打洞，禁止退回未划拨态"
+            )
     with connect() as conn:
         conn.execute(
             "UPDATE extent_alloc SET status=?, updated_at=? WHERE id=?",
@@ -99,10 +132,19 @@ def update_status(item_id: int, status: str, actor: str) -> dict[str, Any]:
 def summarize() -> dict[str, Any]:
     rows = list_items(500)
     by: dict[str, int] = {}
+    locked = 0
     for row in rows:
         st = str(row.get("status") or "未知")
         by[st] = by.get(st, 0) + 1
-    return {"title": "区段分配", "total": len(rows), "by_status": by, "table": "extent_alloc"}
+        if row.get("allocation_locked"):
+            locked += 1
+    return {
+        "title": "区段分配",
+        "total": len(rows),
+        "by_status": by,
+        "table": "extent_alloc",
+        "allocation_locked_count": locked,
+    }
 
 
 def page_bundle() -> dict[str, Any]:
@@ -112,8 +154,9 @@ def page_bundle() -> dict[str, Any]:
         "table": "extent_alloc",
         "summary": summarize(),
         "check_one": check_one(),
-        "note": "区段分配负责本页写口，跨页是否可升正由映射门汇总。",
+        "note": "区段分配负责本页写口，跨页是否可升正由映射门汇总。未划拨区段同时锁住打洞回收与日志提交两面。",
         "key_field": "ext_code",
+        "lock_board": alloc_locks.lock_board(),
     }
 
 def ext_check_01() -> str:

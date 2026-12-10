@@ -39,12 +39,63 @@ window.SM = {
   },
   cell(key, value) {
     if (key === "status") return this.chipForStatus(value);
+    if (/_html$/.test(key)) return value == null ? "" : String(value);
     if (this.sectorKeys[key] && value !== "" && value !== null && value !== undefined && !isNaN(Number(value))) {
       const n = Number(value);
       return n + " 扇区（" + (n * 512) + " 字节）";
     }
     if (value === null || value === undefined) return "";
     return String(value);
+  },
+  lockChipHtml(locked, label) {
+    if (locked) return "<span class='chip warn lock-chip'>未划拨锁" + (label ? " · " + label : "") + "</span>";
+    return "<span class='chip ok lock-chip'>已划拨" + (label ? " · " + label : "") + "</span>";
+  },
+  renderLockBoard(el, board) {
+    if (!el || !board) return;
+    const head = "<p class='muted'>未划拨 " + (board.locked_count || 0) + " / 共 " + (board.total || 0)
+      + " 条；已划拨 " + (board.allocated_count || 0) + " 条。未划拨键在打洞回收与日志提交两面同时上锁。</p>";
+    const items = (board.items || []).map((it) =>
+      "<tr><td>" + this._esc(it.ext_code) + "</td><td>" + this.chipForStatus(it.status)
+      + "</td><td>" + (it.locked ? this.lockChipHtml(true, it.ext_code) : this.lockChipHtml(false, it.ext_code))
+      + "</td><td class='muted'>" + this._esc(it.reason || "") + "</td></tr>").join("");
+    el.innerHTML = head + "<table><thead><tr><th>区段编号</th><th>段态徽标</th><th>划拨锁</th><th>拒因</th></tr></thead><tbody>"
+      + (items || "<tr><td colspan='4' class='muted'>暂无区段</td></tr>") + "</tbody></table>";
+  },
+  renderReclaimQueue(el, queue) {
+    if (!el || !queue) return;
+    const can = (queue.reclaimable || []).map((it) =>
+      "<span class='chip ok'>" + this._esc(it.ext_code) + " / " + this._esc(it.punch_code) + "</span>").join(" ");
+    const blocked = (queue.blocked || []).map((it) =>
+      "<tr><td>" + this._esc(it.ext_code) + "</td><td>" + this._esc(it.punch_code) + "</td><td>"
+      + this.lockChipHtml(true, it.ext_code) + "</td><td class='muted'>" + this._esc(it.reason || "") + "</td></tr>").join("");
+    const guides = (queue.punchable_extents || []).map((it) =>
+      "<span class='chip ok'>" + this._esc(it.ext_code) + "</span>").join(" ");
+    el.innerHTML =
+      "<p><b>可回收向导（只含已划拨键）：</b> " + (guides || "<span class='muted'>没有已划拨区段，读不到可洞键</span>") + "</p>"
+      + "<p class='muted'>待回收打洞：" + (can || "无") + "</p>"
+      + "<p><b>未划拨拒因队列：</b></p>"
+      + "<table><thead><tr><th>区段编号</th><th>打洞编号</th><th>锁</th><th>拒因</th></tr></thead><tbody>"
+      + (blocked || "<tr><td colspan='4' class='muted'>没有被锁的打洞</td></tr>") + "</tbody></table>";
+  },
+  renderJournalProgress(el, cards) {
+    if (!el) return;
+    if (!cards || !cards.length) { el.innerHTML = "<p class='muted'>暂无日志</p>"; return; }
+    el.innerHTML = "<table><thead><tr><th>日志编号</th><th>操作</th><th>宿主区段</th><th>进度灯</th><th>拒因</th></tr></thead><tbody>"
+      + cards.map((c) => {
+        let light;
+        if (c.false_green) light = "<span class='chip warn lock-chip'>假绿拦截 · 已提交但宿主未划拨</span>";
+        else if (c.ready) light = "<span class='chip ok'>已提交</span>";
+        else if (c.allocation_locked) light = "<span class='chip warn lock-chip'>未划拨锁 · 不可推进</span>";
+        else if (c.submittable) light = "<span class='chip ok'>可推进</span>";
+        else light = "<span class='chip warn'>不可提交</span>";
+        return "<tr><td>" + this._esc(c.jrn_code) + "</td><td>" + this._esc(c.op_kind) + "</td><td>"
+          + this._esc(c.host_ext || "—") + "</td><td>" + light + "</td><td class='muted'>" + this._esc(c.reason || "") + "</td></tr>";
+      }).join("") + "</tbody></table>";
+  },
+  _esc(s) {
+    return String(s == null ? "" : s).replace(/[&<>"']/g, (ch) =>
+      ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[ch]));
   },
   async boot(title) {
     this.wireChrome();

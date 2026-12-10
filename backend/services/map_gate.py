@@ -68,8 +68,23 @@ def snapshot(ref: str = "") -> dict[str, Any]:
     if vol:
         layout = live_used(
             vol.get("capacity_lba"),
-            [{"start": row["start_lba"], "length": row["length_sec"], "tag": row["ext_code"]} for row in extents],
-            [{"start": row["hole_lba"], "length": row["hole_len"]} for row in punches],
+            [
+                {
+                    "start": row["start_lba"],
+                    "length": row["length_sec"],
+                    "tag": row["ext_code"],
+                    "status": row.get("status"),
+                }
+                for row in extents
+            ],
+            [
+                {
+                    "start": row["hole_lba"],
+                    "length": row["hole_len"],
+                    "tag": row.get("ext_code"),
+                }
+                for row in punches
+            ],
         )
     else:
         layout = {"ok": False, "reason": "没有卷册", "status": "失败"}
@@ -88,6 +103,7 @@ def snapshot(ref: str = "") -> dict[str, Any]:
         "layout": layout,
         "pin": digest,
         "readiness": promote_gate(flags),
+        "lock_board": __lock_board_for(chosen),
         "flags": {
             "found": flags.get("found"),
             "volume_ready": flags.get("volume_ready"),
@@ -97,6 +113,22 @@ def snapshot(ref: str = "") -> dict[str, Any]:
             "scrub_match": flags.get("scrub_match"),
             "snap_pinned": flags.get("snap_pinned"),
         },
+    }
+
+
+def __lock_board_for(vol_code: str) -> dict[str, Any]:
+    from services.alloc_locks import lock_board
+    code = str(vol_code or "")
+    board = lock_board()
+    items = [item for item in board.get("items", []) if not code or item.get("vol_code") == code]
+    locked = [item["ext_code"] for item in items if item.get("locked")]
+    return {
+        "allocated_status": board.get("allocated_status"),
+        "total": len(items),
+        "allocated_count": len(items) - len(locked),
+        "locked_count": len(locked),
+        "locked_codes": locked,
+        "items": items,
     }
 
 

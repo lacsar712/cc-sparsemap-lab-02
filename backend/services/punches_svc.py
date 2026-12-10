@@ -6,20 +6,18 @@ import sqlite3
 from typing import Any
 
 from db import audit, connect, now_iso
+from services import alloc_locks
 from services.policy import validate_status
 
-def domain_guard(data: dict[str, Any]) -> dict[str, Any]:
+def _validate_geometry(data: dict[str, Any], host: dict[str, Any]) -> dict[str, Any]:
     """打洞起点和长度都要按 8 扇区对齐，并且整段落在宿主区段里面。"""
     from services.map_core import validate_punch
-    ext_code = str(data.get("ext_code") or "")
-    with connect() as conn:
-        ext = conn.execute(
-            "SELECT start_lba, length_sec FROM extent_alloc WHERE ext_code=?",
-            (ext_code,),
-        ).fetchone()
-    if not ext:
-        raise ValueError("区段不存在")
-    res = validate_punch(data.get("hole_lba"), data.get("hole_len"), ext["start_lba"], ext["length_sec"])
+    res = validate_punch(
+        data.get("hole_lba"),
+        data.get("hole_len"),
+        host.get("start_lba"),
+        host.get("length_sec"),
+    )
     if not res.get("ok"):
         raise ValueError(str(res.get("reason") or "打洞无效"))
     data["hole_lba"] = float(res["start"])
@@ -29,22 +27,53 @@ def domain_guard(data: dict[str, Any]) -> dict[str, Any]:
 
 def list_items(limit: int = 200) -> list[dict[str, Any]]:
     with connect() as conn:
-        rows = conn.execute("SELECT * FROM punch_hole ORDER BY id DESC LIMIT ?", (limit,)).fetchall()
-    return [dict(r) for r in rows]
+        rows = conn.execute(
+            """
+            SELECT p.*, e.status AS host_status, e.vol_code AS host_vol
+            FROM punch_hole p
+            LEFT JOIN extent_alloc e ON p.ext_code = e.ext_code
+            ORDER BY p.id DESC LIMIT ?
+            """,
+            (limit,),
+        ).fetchall()
+    items = [dict(r) for r in rows]
+    for item in items:
+        allocated = alloc_locks.is_allocated_status(item.get("host_status"))
+        item["host_allocated"] = allocated
+        item["allocation_locked"] = not allocated
+        item["lock_reason"] = "" if allocated else alloc_locks.reject_reason(str(item.get("ext_code") or ""))
+        item["reclaimable"] = allocated
+    return items
 
 
 def get_item(item_id: int) -> dict[str, Any] | None:
     with connect() as conn:
-        row = conn.execute("SELECT * FROM punch_hole WHERE id=?", (item_id,)).fetchone()
-    return dict(row) if row else None
+        row = conn.execute(
+            """
+            SELECT p.*, e.status AS host_status, e.vol_code AS host_vol
+            FROM punch_hole p
+            LEFT JOIN extent_alloc e ON p.ext_code = e.ext_code
+            WHERE p.id=?
+            """,
+            (item_id,),
+        ).fetchone()
+    if row is None:
+        return None
+    item = dict(row)
+    allocated = alloc_locks.is_allocated_status(item.get("host_status"))
+    item["host_allocated"] = allocated
+    item["allocation_locked"] = not allocated
+    item["lock_reason"] = "" if allocated else alloc_locks.reject_reason(str(item.get("ext_code") or ""))
+    item["reclaimable"] = allocated
+    return item
 
 
 def create_item(payload: dict[str, Any], actor: str) -> dict[str, Any]:
     data = dict(payload or {})
     data.setdefault("status", "草稿")
     data.setdefault("note", "")
-    data = domain_guard(data)
     validate_status("punch_hole", str(data.get("status") or ""))
+    ext_code = str(data.get("ext_code") or "")
     for key in ['punch_code', 'ext_code', 'hole_lba', 'hole_len']:
         if data.get(key) in (None, ""):
             raise ValueError(str(key) + "不能为空")
@@ -54,7 +83,19 @@ def create_item(payload: dict[str, Any], actor: str) -> dict[str, Any]:
     cols = ['punch_code', 'ext_code', 'hole_lba', 'hole_len', 'status', 'note', 'actor', 'created_at', 'updated_at']
     values = [data.get(c) for c in cols]
     placeholders = ", ".join("?" for _ in cols)
-    with connect() as conn:
+    # 未划拨锁 + 排他写口：一把立即事务同时收口「区段未划拨」和「双洞并发」。
+    _conn = connect()
+    conn = _conn.conn
+    try:
+        conn.isolation_level = None
+        try:
+            conn.execute("BEGIN IMMEDIATE")
+        except sqlite3.OperationalError as exc:
+            raise ValueError("打洞写口争用，请重试: " + str(exc)) from exc
+        host = alloc_locks.ensure_extent_allocated(conn, ext_code)
+        data = _validate_geometry(data, host)
+        if alloc_locks.hole_overlaps_existing(conn, ext_code, int(data["hole_lba"]), int(data["hole_len"])):
+            raise ValueError("打洞区间与该区段已有打洞重叠，禁止重复回收")
         try:
             cur = conn.execute(
                 "INSERT INTO punch_hole (" + ", ".join(cols) + ") VALUES (" + placeholders + ")",
@@ -63,6 +104,12 @@ def create_item(payload: dict[str, Any], actor: str) -> dict[str, Any]:
             item_id = int(cur.lastrowid)
         except sqlite3.IntegrityError as exc:
             raise ValueError("编号已存在") from exc
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
     audit("punch_hole", item_id, "create", "打洞回收写入", actor)
     item = get_item(item_id)
     if not item:
@@ -77,6 +124,14 @@ def update_status(item_id: int, status: str, actor: str) -> dict[str, Any]:
     old = get_item(item_id)
     if not old:
         raise ValueError("记录不存在")
+    # 影子打洞（宿主未划拨）不得晋升为正式打洞。
+    if status == "已打洞" and old.get("allocation_locked"):
+        raise ValueError(
+            alloc_locks.REJECT_PREFIX
+            + ":宿主区段 "
+            + str(old.get("ext_code") or "")
+            + " 未划拨，影子打洞不得晋升正式"
+        )
     with connect() as conn:
         conn.execute(
             "UPDATE punch_hole SET status=?, updated_at=? WHERE id=?",
@@ -89,13 +144,53 @@ def update_status(item_id: int, status: str, actor: str) -> dict[str, Any]:
     return item
 
 
+def reclaim_queue(limit: int = 500) -> dict[str, Any]:
+    """打洞回收详情队列：可回收向导只含已划拨键，未划拨键给拒因。"""
+    punches = list_items(limit)
+    reclaimable = [
+        {
+            "punch_code": str(item.get("punch_code") or ""),
+            "ext_code": str(item.get("ext_code") or ""),
+            "hole_lba": item.get("hole_lba"),
+            "hole_len": item.get("hole_len"),
+            "status": str(item.get("status") or ""),
+        }
+        for item in punches
+        if item.get("reclaimable")
+    ]
+    blocked = [
+        {
+            "punch_code": str(item.get("punch_code") or ""),
+            "ext_code": str(item.get("ext_code") or ""),
+            "status": str(item.get("status") or ""),
+            "reason": str(item.get("lock_reason") or ""),
+        }
+        for item in punches
+        if item.get("allocation_locked")
+    ]
+    return {
+        "reclaimable": reclaimable,
+        "blocked": blocked,
+        "punchable_extents": alloc_locks.punchable_extents(),
+    }
+
+
 def summarize() -> dict[str, Any]:
     rows = list_items(500)
     by: dict[str, int] = {}
+    locked = 0
     for row in rows:
         st = str(row.get("status") or "未知")
         by[st] = by.get(st, 0) + 1
-    return {"title": "打洞回收", "total": len(rows), "by_status": by, "table": "punch_hole"}
+        if row.get("allocation_locked"):
+            locked += 1
+    return {
+        "title": "打洞回收",
+        "total": len(rows),
+        "by_status": by,
+        "table": "punch_hole",
+        "allocation_locked_count": locked,
+    }
 
 
 def page_bundle() -> dict[str, Any]:
@@ -105,8 +200,10 @@ def page_bundle() -> dict[str, Any]:
         "table": "punch_hole",
         "summary": summarize(),
         "check_one": check_one(),
-        "note": "打洞回收负责本页写口，跨页是否可升正由映射门汇总。",
+        "note": "打洞回收负责本页写口，跨页是否可升正由映射门汇总。未划拨区段在本页只读得到拒因，没有可回收向导。",
         "key_field": "punch_code",
+        "lock_board": alloc_locks.lock_board(),
+        "reclaim_queue": reclaim_queue(),
     }
 
 def pun_check_01() -> str:
@@ -302,4 +399,3 @@ def check_bundle() -> list[str]:
 
 def check_one() -> str:
     return pun_check_01()
-

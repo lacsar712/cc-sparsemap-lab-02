@@ -3,13 +3,29 @@
   const title = "区段分配";
   async function refresh() {
     const rows = await SM.get(api);
-    SM.renderTable(document.getElementById("data-table"), rows.items || [], ["id", "status", "ext_code"]);
+    const items = (rows.items || []).map((row) => ({
+      id: row.id,
+      ext_code: row.ext_code,
+      vol_code: row.vol_code,
+      start_lba: row.start_lba,
+      length_sec: row.length_sec,
+      status: row.status,
+      alloc_badge_html: row.allocation_locked ? SM.lockChipHtml(true, row.ext_code) : SM.lockChipHtml(false, row.ext_code),
+      note: row.note
+    }));
+    SM.renderTable(document.getElementById("data-table"), items,
+      ["id", "ext_code", "vol_code", "start_lba", "length_sec", "status", "alloc_badge_html", "note"]);
     const sum = await SM.get(api + "/summary");
     const bundle = await SM.get(api + "/bundle");
     const page = await SM.get(api + "/page");
+    SM.renderLockBoard(document.getElementById("lock-board"), page.lock_board);
     document.getElementById("summary-box").textContent = JSON.stringify({
       summary: sum,
-      page: page,
+      page: {
+        service: page.service,
+        title: page.title,
+        lock_board: { locked_count: (page.lock_board || {}).locked_count, total: (page.lock_board || {}).total }
+      },
       bundle_head: (bundle.lines || []).slice(0, 2)
     }, null, 2);
   }
